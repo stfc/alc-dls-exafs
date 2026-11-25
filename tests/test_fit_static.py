@@ -180,7 +180,9 @@ def test_to_feffit_path_parity_and_larch_feffit_roundtrip():
         transform=trans,
         epsilon_k=1e-3,
     )
-    result = feffit(params, dataset)
+    from larch.fitting import param_group
+
+    result = feffit(param_group(**dict(params.items())), dataset)
     assert result.success
     assert abs(result.params["s02"].value - s02) < 1e-3
     assert abs(result.params["e0"].value - e0) < 0.05
@@ -300,3 +302,100 @@ def test_md_sigma2_collinear_3leg_snap_and_4leg_classification():
     assert matched[idx_focus]["sigma2"] == pytest.approx(0.0094)
     assert matched[idx_thru]["sigma2"] == pytest.approx(0.0098)
     assert idx_bent not in matched
+
+
+def test_fit_static_accepts_precomputed_paths_without_running_feff(monkeypatch):
+    import importlib
+
+    from ase import Atoms
+
+    from md_exafs.feff_input import FeffConfig
+
+    fs_mod = importlib.import_module("md_exafs.fit_static")
+    monkeypatch.setattr(
+        fs_mod,
+        "static_paths",
+        lambda *_a, **_kw: (_ for _ in ()).throw(
+            AssertionError("should not invoke FEFF")
+        ),
+    )
+
+    p1 = _path(0, 2.55, nlegs=2, degeneracy=12.0, scatterer="Cu")
+    pooled = pool_paths([p1], n_abs=1, absorber="Cu")
+    k_grid = np.arange(0.05, 16.05, 0.05)
+    fp = to_feffit_path(pooled[0], s02=0.85, e0=1.5, deltar=0.01 * 2.55, sigma2=0.008)
+    fp._calc_chi(k=k_grid)
+    exp_chi = np.asarray(fp.chi, dtype=float)
+    fp0 = to_feffit_path(pooled[0], s02=1.0, e0=0.0, deltar=0.0, sigma2=0.0)
+    fp0._calc_chi(k=k_grid)
+    static_chi = np.asarray(fp0.chi, dtype=float)
+
+    frame = Atoms(
+        "Cu2", positions=[[0, 0, 0], [2.55, 0, 0]], cell=[10, 10, 10], pbc=True
+    )
+    res_2b = [{"type": "Cu-Cu", "reff": 2.55, "count": 12, "sigma2_thermal_A2": 0.008}]
+    out = fs_mod.fit_static(
+        [frame],
+        {"k": k_grid, "chi": exp_chi},
+        FeffConfig(radius=4.0),
+        "Cu",
+        msrd=(res_2b, []),
+        precomputed_paths=([p1], 1, (k_grid, static_chi)),
+        rrange=(1.0, 3.2),
+        ft_params={"kmin": 3.0, "kmax": 14.0},
+    )
+
+    assert out["success"]
+    assert out["params"]["s02"]["value"] == pytest.approx(0.85, abs=0.02)
+    assert out["params"]["e0"]["value"] == pytest.approx(1.5, abs=0.1)
+    assert out["params"]["alpha"]["value"] == pytest.approx(0.01, abs=0.002)
+    assert out["truncation_fraction"] < 0.01
+
+
+def test_fit_static_precomputed_paths_validates_n_abs_and_absorber():
+    import importlib
+
+    from md_exafs.feff_input import FeffConfig
+
+    fs_mod = importlib.import_module("md_exafs.fit_static")
+    p1 = _path(0, 2.55, nlegs=2, degeneracy=12.0, scatterer="Cu")
+    pooled = pool_paths([p1], n_abs=1, absorber="Cu")
+    k_grid = np.arange(0.05, 16.05, 0.05)
+    fp = to_feffit_path(pooled[0], s02=0.85, e0=0.0, deltar=0.0, sigma2=0.008)
+    fp._calc_chi(k=k_grid)
+    exp_chi = np.asarray(fp.chi, dtype=float)
+    res_2b = [{"type": "Cu-Cu", "reff": 2.55, "count": 12, "sigma2_thermal_A2": 0.008}]
+
+    with pytest.raises(ValueError, match="n_abs must be an integer"):
+        fs_mod.fit_static(
+            [],
+            {"k": k_grid, "chi": exp_chi},
+            FeffConfig(radius=4.0),
+            "Cu",
+            msrd=(res_2b, []),
+            precomputed_paths=([p1], True, None),
+        )
+
+    for bad_absorber in (0, "0,1", "NotAnElement", "X"):
+        with pytest.raises(ValueError, match="cannot determine the absorber element"):
+            fs_mod.fit_static(
+                [],
+                {"k": k_grid, "chi": exp_chi},
+                FeffConfig(radius=4.0),
+                bad_absorber,
+                msrd=(res_2b, []),
+                precomputed_paths=([p1], 1, None),
+            )
+
+    out = fs_mod.fit_static(
+        [],
+        {"k": k_grid, "chi": exp_chi},
+        FeffConfig(radius=4.0),
+        "cu:0,1",
+        msrd=(res_2b, []),
+        precomputed_paths=([p1], 1, None),
+        rrange=(1.0, 3.2),
+        ft_params={"kmin": 3.0, "kmax": 14.0},
+    )
+    assert out["success"]
+    assert out["params"]["s02"]["value"] == pytest.approx(0.85, abs=0.02)

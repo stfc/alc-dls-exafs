@@ -31,6 +31,7 @@ from ase import Atoms
 from ase.data import atomic_masses, atomic_numbers
 from ase.io import read as ase_read
 from larch import Group
+from larch.fitting import param_group
 from larch.xafs.feffdat import FeffDatFile, FeffPathGroup
 from larch.xafs.feffit import FeffitDataSet, TransformGroup, feffit
 from lmfit import Parameters  # type: ignore[import-untyped]
@@ -891,6 +892,10 @@ def fit_static(
     match_r_tol: float = 0.15,
     force: bool = False,
     cluster_mode: str = "running_mean",
+    precomputed_paths: tuple[
+        Sequence[PathResult], int, tuple[np.ndarray, np.ndarray] | None
+    ]
+    | None = None,
 ) -> dict[str, Any]:
     """Fit an experiment with one static structure and MD thermal sigma^2.
 
@@ -915,7 +920,9 @@ def fit_static(
         absorber: Element symbol, atom index or list of indices.
         structure: Static structure: ``None`` for the trajectory average, an
             ``Atoms`` object or a structure file path. Single MD frames
-            (``"first"``, ``"last"`` or a frame index) are rejected.
+            (``"first"``, ``"last"`` or a frame index) are rejected. With
+            ``precomputed_paths`` and ``None``, no static structure is built and
+            the trajectory average is not computed.
         sites: Optional site specification restricting the absorbers.
         sigma2: ``"md"`` (fixed at the MD value) or ``"free"`` (starts there).
         deltar_mode: ``"isotropic"`` or ``"shells"``.
@@ -924,6 +931,7 @@ def fit_static(
         kweights: k-weights fitted simultaneously.
         fit_space: ``"r"``, ``"k"`` or ``"q"``.
         workdir: Directory for the FEFF runs; existing site results are reused.
+            Unused when ``precomputed_paths`` is given.
         msrd: Precomputed ``(res_2b, res_3b)`` from ``calculate_grouped_msrd``.
         archive_path: Optional ensemble archive. When given, Fit A, B0 (static
             paths with MD sigma^2, delta-R = 0 and S0^2/E0 from Fit A) and the
@@ -935,6 +943,12 @@ def fit_static(
             ``"valley"``; see :func:`md_exafs.debye_waller.cluster_1d_sorted`.
             Ignored when ``msrd`` is supplied.
         force: Run even when the varied parameters exceed 2/3 of ``n_idp``.
+        precomputed_paths: Optional ``(paths, n_abs, mean_chi_dat)`` tuple as
+            returned by :func:`static_paths`. When supplied, FEFF is not
+            invoked locally (used by external orchestrators such as
+            ``aiida-feff`` that run static FEFF remotely). ``config.radius``
+            must match the radius used for that remote run, since it sets
+            ``rmax_valid``.
 
     Returns:
         A JSON-safe dict with ``schema_version``, ``fit_type`` (``"static"``),
@@ -947,8 +961,9 @@ def fit_static(
         ``comparison`` (``fit_a``, ``b0``, ``fit_b``).
 
     Raises:
-        ValueError: Bad arguments, a single-frame static structure, no
-            matched paths, or too many free parameters without ``force``.
+        ValueError: Bad arguments, a single-frame static structure, empty or
+            invalid ``precomputed_paths``, an undeterminable absorber element,
+            no matched paths, or too many free parameters without ``force``.
     """
     if sigma2 not in SIGMA2_MODES:
         raise ValueError(f"sigma2 must be one of {SIGMA2_MODES}, got {sigma2!r}")
@@ -962,7 +977,11 @@ def fit_static(
     kw_list = _resolve_kweights(kweights)
     frames = list(structures)
     warnings: list[str] = []
-    static = _resolve_static_structure(structure, frames, warnings)
+    static = (
+        _resolve_static_structure(structure, frames, warnings)
+        if precomputed_paths is None or structure is not None
+        else None
+    )
 
     rmax_valid = max(0.0, float(config.radius) - PHASE_SHIFT_ALLOWANCE_A)
     rmin, rmax = _resolve_rrange(rrange, rmax_valid)
@@ -1015,9 +1034,44 @@ def fit_static(
         trans, k_fit, exp_fit, kw_list, space, warnings
     )
 
-    indices = _resolve_indices(static, absorber, sites)
-    element = str(static[indices[0]].symbol)
-    all_paths, n_abs, mean_chi = static_paths(static, config, absorber, sites, workdir)
+    if precomputed_paths is not None:
+        raw_paths, n_abs_raw, mean_chi = precomputed_paths
+        all_paths = list(raw_paths)
+        if isinstance(n_abs_raw, bool) or not isinstance(n_abs_raw, int | np.integer):
+            raise ValueError(
+                f"precomputed_paths n_abs must be an integer, got {n_abs_raw!r}"
+            )
+        n_abs = int(n_abs_raw)
+        if not all_paths:
+            raise ValueError("precomputed_paths must contain at least one PathResult")
+        if n_abs < 1:
+            raise ValueError(f"precomputed_paths n_abs must be >= 1, got {n_abs}")
+        if static is not None:
+            indices = _resolve_indices(static, absorber, sites)
+            element = str(static[indices[0]].symbol)
+        elif frames:
+            indices = _resolve_indices(frames[0], absorber, sites)
+            element = str(frames[0][indices[0]].symbol)
+        elif (
+            isinstance(absorber, str)
+            and (candidate := absorber.split(":", 1)[0].strip().capitalize())
+            in atomic_numbers
+            and atomic_numbers[candidate] > 0
+        ):
+            element = candidate
+        else:
+            raise ValueError(
+                "cannot determine the absorber element: pass a structure or frames, "
+                "or an element symbol as absorber"
+            )
+    else:
+        if static is None:
+            raise ValueError("static structure could not be resolved")
+        indices = _resolve_indices(static, absorber, sites)
+        element = str(static[indices[0]].symbol)
+        all_paths, n_abs, mean_chi = static_paths(
+            static, config, absorber, sites, workdir
+        )
     pooled = pool_paths(
         all_paths, n_abs, r_tol=r_tol, angle_tol=angle_tol, absorber=element
     )
@@ -1104,7 +1158,9 @@ def fit_static(
         dataset.epsilon_r, dataset.epsilon_k = list(eps_r), list(eps_k)
 
     dataset.estimate_noise = fixed_noise
-    result = feffit(params, dataset)
+    # xraylarch >= 2026.2 requires a ParameterGroup/Group; bare lmfit.Parameters
+    # produces an empty work_paramgroup and raises NameError inside feffit.
+    result = feffit(param_group(**dict(params.items())), dataset)
     ds = result.datasets[0]
     theory = np.asarray(ds.model.chi, dtype=float)
     rfactors = _compute_rfactors(
