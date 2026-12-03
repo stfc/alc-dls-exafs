@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.2
+
+### Added
+
+- `fit_static` accepts an optional `precomputed_paths=(paths, n_abs, mean_chi_dat)`
+  tuple so external orchestrators such as `aiida-feff` can supply remotely computed
+  static FEFF paths without running FEFF locally.
+
+### Fixed
+
+- `fit_static` wraps `lmfit.Parameters` in `larch.fitting.param_group(...)` before
+  calling `feffit(...)`, fixing compatibility with `xraylarch >= 2026.2`.
+
 ## Unreleased
 
 ### Changed

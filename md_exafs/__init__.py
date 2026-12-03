@@ -33,7 +33,7 @@ from .spectra import (
 )
 from .viz import series_to_vega_lite
 
-__version__ = "0.3.1"
+__version__ = "0.3.2"
 
 # Default cache directory for FEFF calculations and results
 DEFAULT_CACHE_DIR = Path.home() / ".larch_cache"
