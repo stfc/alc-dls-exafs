@@ -75,6 +75,30 @@ def _strip_curves(d: dict[str, Any], drop_keys: tuple[str, ...]) -> dict[str, An
     return {k: v for k, v in d.items() if k not in drop_keys}
 
 
+S02_PLAUSIBLE_RANGE = (0.5, 1.3)
+
+
+def _check_s02_plausibility(
+    fit_res: dict[str, Any],
+    label: str,
+    s02_range: tuple[float, float] = S02_PLAUSIBLE_RANGE,
+) -> None:
+    """Append a warning when fitted S0^2 falls outside the typical physical range."""
+    s02_entry = (fit_res.get("params") or {}).get("s02") or {}
+    val = s02_entry.get("value")
+    if val is None or not np.isfinite(val):
+        return
+    lo, hi = s02_range
+    if not (lo <= float(val) <= hi):
+        msg = (
+            f"{label} S0^2 = {float(val):.3f} is outside the typical physical range "
+            f"[{lo:g}, {hi:g}]; check experimental normalization, element/edge match, "
+            "or coordination/reference mismatch (e.g. bulk foil vs nanoparticle)."
+        )
+        fit_res.setdefault("warnings", []).append(msg)
+        print(f"WARNING: {msg}", flush=True)
+
+
 def _plot_comparison(
     *,
     out_png: Path,
@@ -394,12 +418,26 @@ def main(argv: list[str] | None = None) -> int:
         "--frame-index", default=":", help="ASE read index slice (default ':')"
     )
     parser.add_argument(
+        "--ase-kwargs",
+        default=None,
+        help=(
+            "Optional JSON kwargs passed to ase.io.read (e.g. "
+            '\'{"index": "0::500", "format": "lammps-dump-text", '
+            '"specorder": ["Au", "Ag"]}\'). Overrides --frame-index '
+            "when 'index' is provided."
+        ),
+    )
+    parser.add_argument(
         "--config", default=None, type=Path, help="exafs_config.yaml for Fit B"
     )
     parser.add_argument(
         "--absorber", default=None, help="Absorber element symbol for Fit B"
     )
-    parser.add_argument("--sites", default=None, help="Site indices or spec for Fit B")
+    parser.add_argument(
+        "--sites",
+        default=None,
+        help="Site indices or spec for Fit B (default: archive site_indices)",
+    )
     parser.add_argument(
         "--structure", default=None, help="Optional static structure file for Fit B"
     )
@@ -540,22 +578,41 @@ def main(argv: list[str] | None = None) -> int:
         spec = series_to_vega_lite(series_raw, view=view)
         (outdir / f"{view}_raw.vl.json").write_text(json.dumps(spec), encoding="utf-8")
 
+    ase_kwargs: dict[str, Any] = {}
+    if args.ase_kwargs:
+        ase_kwargs = json.loads(args.ase_kwargs)
+        if not isinstance(ase_kwargs, dict):
+            parser.error("--ase-kwargs must be a JSON object")
+    ase_kwargs.setdefault("index", args.frame_index)
+
     frames = None
     feff_cfg = None
+    traj_warnings: list[str] = []
     if args.trajectory is not None:
         if not args.absorber:
             parser.error(
                 "--absorber is required when --trajectory is provided for Fit B"
             )
-        frames = ase_read(str(args.trajectory.resolve()), index=args.frame_index)
+        frames = ase_read(str(args.trajectory.resolve()), **ase_kwargs)
         if not isinstance(frames, list):
             frames = [frames]
+        n_arch_frames = len(reader.frame_indices)
+        if n_arch_frames > 0 and len(frames) != n_arch_frames:
+            msg = (
+                f"Trajectory loaded {len(frames)} frame(s) with ase_kwargs={ase_kwargs}, "
+                f"but archive contains {n_arch_frames} frame(s). Pass matching "
+                "--ase-kwargs to align Fit B with the archive."
+            )
+            print(f"WARNING: {msg}", flush=True)
+            traj_warnings.append(msg)
         feff_cfg = (
             FeffConfig.from_yaml(args.config)
             if args.config is not None
             else FeffConfig(radius=reader.radius or 5.0)
         )
     sites_arg = _parse_sites(args.sites)
+    if sites_arg is None and reader.site_indices:
+        sites_arg = list(reader.site_indices)
     workdir = (
         args.workdir.resolve()
         if args.workdir is not None
@@ -578,6 +635,7 @@ def main(argv: list[str] | None = None) -> int:
             kweights=kweights,
             fit_space=args.fit_space,
         )
+        _check_s02_plausibility(fit_a, "MD-ensemble alignment")
         s02_a = float(fit_a["params"]["s02"]["value"])
         e0_a = float(fit_a["params"]["e0_shift"]["value"])
 
@@ -641,6 +699,9 @@ def main(argv: list[str] | None = None) -> int:
                 cluster_mode=cluster_mode,
             )
             fit_b_elapsed = time.perf_counter() - t_b
+            _check_s02_plausibility(fit_b, "Static + MD σ² fit")
+            if traj_warnings:
+                fit_b.setdefault("warnings", []).extend(traj_warnings)
 
         manual: dict[str, Any] | None = None
         if args.manual_fit is not None:
@@ -752,7 +813,8 @@ def main(argv: list[str] | None = None) -> int:
         },
         "trajectory": {
             "path": str(args.trajectory.resolve()) if args.trajectory else None,
-            "frame_index": args.frame_index if args.trajectory else None,
+            "frame_index": ase_kwargs.get("index") if args.trajectory else None,
+            "ase_kwargs": ase_kwargs if args.trajectory else None,
             "n_frames_loaded": len(frames) if frames is not None else 0,
             "absorber": args.absorber,
             "sites": sites_arg,

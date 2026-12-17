@@ -188,6 +188,27 @@ for path in msrd_results["paths"][:5]:
 
 ---
 
+## Agent skill
+
+An end-to-end AI coding-agent skill (`md-exafs-exp-comparison`) is bundled with `md-exafs` for running MD-EXAFS experimental comparisons, fitting, peak attribution, and Quarto HTML reporting.
+
+After installing `md-exafs[cli]`:
+```bash
+# Install globally to ~/.agents/skills/md-exafs-exp-comparison
+md-exafs install-skill
+
+# Or install into the current project (./.agents/skills/) or a custom skills directory
+md-exafs install-skill --local
+md-exafs install-skill --target ~/.claude/skills
+```
+
+Alternatively, install directly from GitHub with the Agent Skills CLI:
+```bash
+npx skills add stfc/alc-dls-exafs
+```
+
+---
+
 ## Documentation
 
 - [System architecture](docs/architecture.md): Description of the shard-and-stream and hybrid storage models.

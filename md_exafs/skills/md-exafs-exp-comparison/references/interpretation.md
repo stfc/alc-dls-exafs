@@ -11,6 +11,10 @@ Consult this reference when interpreting fit diagnostics, warnings, or edge case
 - **Static baseline (MD $\sigma^2$) (JSON key `comparison["b0"]`):** Static structure + MD $\sigma^2_\mathrm{thermal}$, $\Delta R = 0$, $S_0^2$ and $\Delta E_0$ fixed at the MD-ensemble values (0 free parameters). Comparing MD ensemble vs Static baseline isolates anharmonic / full-ensemble disorder against the harmonic single-structure model.
 - **Static + MD $\sigma^2$ fit (`fit_static`, JSON key `comparison["fit_b"]`):** Conventional single-structure `feffit` refining $S_0^2$, $\Delta E_0$, and isotropic $\alpha$ ($\Delta R = \alpha R_\mathrm{eff}$; 3 free parameters). Note that `average_structure` does not Kabsch-align frames and shortens bonds by $\sim \sigma_\perp^2 / (2R)$; a small negative $\alpha$ can absorb both lattice mismatch and that averaging bias.
 
+## Physical plausibility checks
+- **$S_0^2$ outside $[0.5, 1.3]$:** Physical amplitude reduction factors typically fall around $0.6\text{–}1.1$. Values well outside $[0.5, 1.3]$ (flagged in `warnings`) point to experimental normalisation errors, an element/edge mismatch, or a coordination/structure mismatch between the MD model and the experimental reference (for example, comparing a small under-coordinated nanoparticle model against a bulk metal foil).
+- **Large $|\Delta E_0|$ ($> 10\text{ eV}$):** Often signals an edge-energy calibration offset, wrong absorption edge, or severe bond-length mismatch compensating for phase error.
+
 ## Static + MD $\sigma^2$ multiple-scattering paths & `truncation_fraction`
 - **3-leg near-collinear paths:** Angles within $10^\circ$ of $0^\circ$ or $180^\circ$ are snapped on both the static and MD sides so thermal bending fold bias does not reject collinear MS matches.
 - **4-leg geometry classification:**

@@ -93,6 +93,7 @@ module-root = ""
 source-include = [
     "md_exafs/feff_configs/*.yaml",
     "md_exafs/styles/*.mplstyle",
+    "md_exafs/skills/**/*",
 ]
 
 
@@ -114,6 +115,7 @@ exclude = [
     "build",
     "dist",
     "scripts",
+    "md_exafs/skills",
     "examples",
     "__pypackages__",
 ]

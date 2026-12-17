@@ -2615,5 +2615,88 @@ def export_ensemble_cmd(
         raise typer.Exit(1) from exc
 
 
+@app.command("install-skill")
+def install_skill_cmd(
+    skill_name: str = typer.Argument(
+        "md-exafs-exp-comparison",
+        help="Name of the bundled agent skill to install.",
+    ),
+    local: bool = typer.Option(
+        False,
+        "--local",
+        help="Install into ./.agents/skills/ instead of ~/.agents/skills/.",
+    ),
+    target: Path | None = typer.Option(
+        None,
+        "--target",
+        help="Custom skills root directory (e.g. ~/.claude/skills). Overrides --local.",
+    ),
+    force: bool = typer.Option(
+        False,
+        "--force",
+        "-f",
+        help="Overwrite an existing installed skill directory.",
+    ),
+    list_skills: bool = typer.Option(
+        False,
+        "--list",
+        help="List bundled agent skills and exit.",
+    ),
+) -> None:
+    """Install a bundled AI coding-agent skill (SKILL.md + helper scripts)."""
+    import shutil
+    from importlib import resources
+
+    skills_root = resources.files("md_exafs").joinpath("skills")
+    available = sorted(
+        entry.name
+        for entry in skills_root.iterdir()
+        if entry.is_dir() and entry.joinpath("SKILL.md").is_file()
+    )
+
+    if list_skills:
+        for name in available:
+            console.print(name)
+        return
+
+    if skill_name not in available:
+        choices = ", ".join(available) if available else "(none)"
+        console.print(
+            f"[red]Unknown skill {skill_name!r}. Available skills: {choices}[/red]"
+        )
+        raise typer.Exit(1)
+
+    if target is not None:
+        dest_root = target.expanduser().resolve()
+    elif local:
+        dest_root = (Path.cwd() / ".agents" / "skills").resolve()
+    else:
+        dest_root = (Path.home() / ".agents" / "skills").resolve()
+
+    dest_dir = dest_root / skill_name
+    if dest_dir.exists() or dest_dir.is_symlink():
+        if not force:
+            console.print(
+                f"[red]Destination already exists: {dest_dir}[/red]\n"
+                "Re-run with --force to overwrite."
+            )
+            raise typer.Exit(1)
+        if dest_dir.is_symlink() or dest_dir.is_file():
+            dest_dir.unlink()
+        else:
+            shutil.rmtree(dest_dir)
+
+    dest_root.mkdir(parents=True, exist_ok=True)
+    skill_res = skills_root.joinpath(skill_name)
+    with resources.as_file(skill_res) as src_path:
+        shutil.copytree(
+            src_path,
+            dest_dir,
+            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+        )
+
+    console.print(f"[green]✓ Installed skill '{skill_name}' to {dest_dir}[/green]")
+
+
 if __name__ == "__main__":
     app()
