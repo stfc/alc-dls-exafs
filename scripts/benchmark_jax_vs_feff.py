@@ -137,7 +137,8 @@ class BenchmarkResult:
         int, tuple[float, int]
     ]  # n_workers -> (wall time s, n_tasks_run)
     parity_tasks: int
-    path_counts_exact: bool
+    total_deg_exact: bool
+    unique_counts_exact: bool
     chi_k_rel_l2: float
     chi_k_corr: float
     chi_r_rel_l2: float
@@ -273,7 +274,8 @@ def run_benchmark(
         p_pairs = all_pairs[: min(parity_tasks, len(all_pairs))]
         feff_chis: list[np.ndarray] = []
         jax_chis: list[np.ndarray] = []
-        path_counts_exact = True
+        total_deg_exact = True
+        unique_counts_exact = True
 
         for idx, (f_i, s_idx) in enumerate(p_pairs):
             chi_f, by_nl_feff = _run_feff_single_task(
@@ -298,8 +300,12 @@ def run_benchmark(
                 g.nleg: (len(g.degeneracies), float(np.sum(g.degeneracies)))
                 for g in groups
             }
+            if {nl: v[1] for nl, v in by_nl_jax.items()} != {
+                nl: v[1] for nl, v in by_nl_feff.items()
+            }:
+                total_deg_exact = False
             if by_nl_jax != by_nl_feff:
-                path_counts_exact = False
+                unique_counts_exact = False
 
             chi_j = np.zeros_like(k_grid)
             for g in groups:
@@ -345,7 +351,8 @@ def run_benchmark(
             jax_timings=jax_timings,
             feff_timings=feff_timings,
             parity_tasks=len(p_pairs),
-            path_counts_exact=path_counts_exact,
+            total_deg_exact=total_deg_exact,
+            unique_counts_exact=unique_counts_exact,
             chi_k_rel_l2=chi_k_rel_l2,
             chi_k_corr=chi_k_corr,
             chi_r_rel_l2=chi_r_rel_l2,
@@ -365,7 +372,8 @@ def _print_result(res: BenchmarkResult) -> None:
     print(f"- Peak RSS (driver process): **{res.peak_rss_mb:.1f} MB**")
     print(
         f"- Parity ({res.parity_tasks} tasks, CRITERIA 0.0 0.0): "
-        f"path counts exact = **{res.path_counts_exact}**, "
+        f"total degeneracy exact = **{res.total_deg_exact}** "
+        f"(unique merged count exact = {res.unique_counts_exact}), "
         f"χ(k) rel-L2 = **{res.chi_k_rel_l2:.4e}** (r = {res.chi_k_corr:.6f}), "
         f"|χ(R)| rel-L2 = **{res.chi_r_rel_l2:.4e}**"
     )
