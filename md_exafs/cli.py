@@ -1489,6 +1489,32 @@ def run_full_pipeline(
         help="Structure file to use for precomputing potentials "
         "(defaults to average of input structures if not provided).",
     ),
+    backend: str = typer.Option(
+        "feff",
+        "--backend",
+        help=(
+            "Execution backend: 'feff' (default, FEFF8L subprocesses) or "
+            "'jax' (in-memory JAX Rehr-Albers genfmt + pathfinder, zero temp files)."
+        ),
+    ),
+    phase_pad_path: Path | None = typer.Option(
+        None,
+        "--phase-pad",
+        help=(
+            "Optional precomputed FEFF8L phase.pad file (shared across sites) or "
+            "precomputed_potentials directory containing site_XXXX/phase.pad "
+            "subdirectories for per-site potentials with --backend jax "
+            "(if omitted, per-site potentials are precomputed automatically)."
+        ),
+    ),
+    pw_crit: float = typer.Option(
+        0.0,
+        "--pw-crit",
+        help=(
+            "Plane-wave pre-filter threshold (%) for --backend jax pathfinder "
+            "(default 0.0 for exact curved-wave enumeration; set >0 to prune weak MS paths at large R)."
+        ),
+    ),
     # FEFF Input Parameters
     radius: float | None = typer.Option(
         None, "--radius", help="Cluster radius in Angstroms"
@@ -1794,6 +1820,146 @@ def run_full_pipeline(
         if use_hdf5:
             effective_hdf5_path = hdf5_file if hdf5_file else output_dir / "results.h5"
             console.print(f"[dim]HDF5 output: {effective_hdf5_path}[/dim]")
+
+        backend_norm = backend.strip().lower()
+        if backend_norm not in {"feff", "jax"}:
+            console.print(
+                f"[red]Error: --backend must be 'feff' or 'jax', got '{backend}'[/red]"
+            )
+            raise typer.Exit(1)
+
+        if backend_norm == "jax":
+            import importlib.util
+            import time
+
+            if importlib.util.find_spec("jax") is None:
+                console.print(
+                    "[red]Error: --backend jax requires the optional 'jax' extra. "
+                    "Install with: pip install 'md-exafs[jax]'[/red]"
+                )
+                raise typer.Exit(1)
+
+            from larch.xafs.feffrunner import feff8l
+
+            from .feff_input import build_feff_inp, make_potentials_feff_config
+            from .jax_backend import run_jax_md_exafs
+
+            # Parse curved-wave threshold from config.criteria if specified (default 4.0%)
+            cw_threshold = 4.0
+            if config.criteria is not None:
+                crit_tokens = str(config.criteria).split()
+                if crit_tokens:
+                    try:
+                        cw_threshold = float(crit_tokens[0])
+                    except ValueError:
+                        cw_threshold = 4.0
+
+            site_indices = list(absorber_spec["absorber"])
+            pot_struct = (
+                precompute_potentials_structure
+                if precompute_potentials_structure is not None
+                else structures[0]
+            )
+            resolved_phase_pads: Path | dict[int, Path]
+            if phase_pad_path is not None:
+                if not phase_pad_path.exists():
+                    console.print(
+                        f"[red]Error: --phase-pad path not found: {phase_pad_path}[/red]"
+                    )
+                    raise typer.Exit(1)
+                if phase_pad_path.is_dir():
+                    per_site: dict[int, Path] = {}
+                    for s_idx in site_indices:
+                        cand = phase_pad_path / f"site_{s_idx:04d}" / "phase.pad"
+                        if not cand.exists():
+                            console.print(
+                                f"[red]Error: Per-site phase.pad not found: {cand}[/red]"
+                            )
+                            raise typer.Exit(1)
+                        per_site[s_idx] = cand.resolve()
+                    resolved_phase_pads = per_site
+                else:
+                    resolved_phase_pads = phase_pad_path.resolve()
+            else:
+                pot_root = output_dir / "precomputed_potentials"
+                per_site = {}
+                pot_cfg = make_potentials_feff_config(config)
+                for s_idx in site_indices:
+                    site_pot_dir = pot_root / f"site_{s_idx:04d}"
+                    site_pot_dir.mkdir(parents=True, exist_ok=True)
+                    pad_file = site_pot_dir / "phase.pad"
+                    if force_recalculate or not pad_file.exists():
+                        console.print(
+                            f"[cyan]Precomputing FEFF8L potential for site {s_idx} "
+                            f"in {site_pot_dir}...[/cyan]"
+                        )
+                        feff_inp_path = site_pot_dir / "feff.inp"
+                        build_feff_inp(
+                            pot_struct,
+                            config=pot_cfg,
+                            absorber_idx=s_idx,
+                            output_path=feff_inp_path,
+                        )
+                        # Strip FEFF9 COREHOLE cards incompatible with FEFF8L RDINP
+                        cleaned = [
+                            ln
+                            for ln in feff_inp_path.read_text(
+                                encoding="utf-8"
+                            ).splitlines()
+                            if not ln.strip().upper().startswith("COREHOLE")
+                        ]
+                        feff_inp_path.write_text(
+                            "\n".join(cleaned) + "\n", encoding="utf-8"
+                        )
+                        feff8l(folder=str(site_pot_dir), verbose=False)
+                        if not pad_file.exists():
+                            console.print(
+                                f"[red]Error: FEFF8L did not produce {pad_file}[/red]"
+                            )
+                            raise typer.Exit(1)
+                    per_site[s_idx] = pad_file.resolve()
+                resolved_phase_pads = per_site
+
+            ensemble_out = (
+                hdf5_file.resolve()
+                if hdf5_file is not None
+                else output_dir / "ensemble_results.h5"
+            )
+            n_tasks = len(structures) * len(site_indices)
+            console.print(
+                f"[cyan]Running JAX MD-EXAFS backend on {len(structures)} frames "
+                f"x {len(site_indices)} site(s) (workers={workers or 1}) -> {ensemble_out}...[/cyan]"
+            )
+            t0 = time.perf_counter()
+            with create_progress() as progress:
+                jax_task_id = progress.add_task("JAX MD-EXAFS...", total=n_tasks)
+                run_jax_md_exafs(
+                    frames=structures,
+                    absorber_indices=site_indices,
+                    phase_pads=resolved_phase_pads,
+                    output_h5=ensemble_out,
+                    config=config,
+                    cw_threshold=cw_threshold,
+                    pw_crit=pw_crit,
+                    store_paths=True,
+                    store_min_cw_ratio=min_cw_ratio,
+                    n_workers=workers,
+                    write_ensemble=write_ensemble,
+                    cluster_mode=cluster_mode,
+                    progress_callback=lambda n: progress.advance(jax_task_id, n),
+                )
+            elapsed = time.perf_counter() - t0
+            console.print(
+                f"[green]✓ JAX MD-EXAFS complete: {n_tasks} tasks in {elapsed:.2f}s "
+                f"({elapsed / max(n_tasks, 1) * 1e3:.1f} ms/task) -> {ensemble_out}[/green]"
+            )
+            if show_plot or experimental is not None or plot_include != "all":
+                console.print(
+                    "[yellow]Note: Inline plotting and experimental overlays are not yet "
+                    "run automatically by --backend jax; run `md-exafs analyze` on "
+                    f"{ensemble_out} to plot.[/yellow]"
+                )
+            return
 
         processor = PipelineProcessor(
             config=config,
@@ -2613,6 +2779,89 @@ def export_ensemble_cmd(
     except Exception as exc:
         console.print(f"[red]Error exporting ensemble archive: {exc}[/red]")
         raise typer.Exit(1) from exc
+
+
+@app.command("install-skill")
+def install_skill_cmd(
+    skill_name: str = typer.Argument(
+        "md-exafs-exp-comparison",
+        help="Name of the bundled agent skill to install.",
+    ),
+    local: bool = typer.Option(
+        False,
+        "--local",
+        help="Install into ./.agents/skills/ instead of ~/.agents/skills/.",
+    ),
+    target: Path | None = typer.Option(
+        None,
+        "--target",
+        help="Custom skills root directory (e.g. ~/.claude/skills). Overrides --local.",
+    ),
+    force: bool = typer.Option(
+        False,
+        "--force",
+        "-f",
+        help="Overwrite an existing installed skill directory.",
+    ),
+    list_skills: bool = typer.Option(
+        False,
+        "--list",
+        help="List bundled agent skills and exit.",
+    ),
+) -> None:
+    """Install a bundled AI coding-agent skill (SKILL.md + helper scripts)."""
+    import shutil
+    from importlib import resources
+
+    skills_root = resources.files("md_exafs").joinpath("skills")
+    available = sorted(
+        entry.name
+        for entry in skills_root.iterdir()
+        if entry.is_dir() and entry.joinpath("SKILL.md").is_file()
+    )
+
+    if list_skills:
+        for name in available:
+            console.print(name)
+        return
+
+    if skill_name not in available:
+        choices = ", ".join(available) if available else "(none)"
+        console.print(
+            f"[red]Unknown skill {skill_name!r}. Available skills: {choices}[/red]"
+        )
+        raise typer.Exit(1)
+
+    if target is not None:
+        dest_root = target.expanduser().resolve()
+    elif local:
+        dest_root = (Path.cwd() / ".agents" / "skills").resolve()
+    else:
+        dest_root = (Path.home() / ".agents" / "skills").resolve()
+
+    dest_dir = dest_root / skill_name
+    if dest_dir.exists() or dest_dir.is_symlink():
+        if not force:
+            console.print(
+                f"[red]Destination already exists: {dest_dir}[/red]\n"
+                "Re-run with --force to overwrite."
+            )
+            raise typer.Exit(1)
+        if dest_dir.is_symlink() or dest_dir.is_file():
+            dest_dir.unlink()
+        else:
+            shutil.rmtree(dest_dir)
+
+    dest_root.mkdir(parents=True, exist_ok=True)
+    skill_res = skills_root.joinpath(skill_name)
+    with resources.as_file(skill_res) as src_path:
+        shutil.copytree(
+            src_path,
+            dest_dir,
+            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+        )
+
+    console.print(f"[green]✓ Installed skill '{skill_name}' to {dest_dir}[/green]")
 
 
 if __name__ == "__main__":

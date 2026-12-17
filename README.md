@@ -41,6 +41,9 @@ pip install -e .
 # With command-line interface (typer, rich, matplotlib)
 pip install -e ".[cli]"
 
+# With optional JAX in-memory Rehr-Albers backend (zero temp files, CPU/GPU)
+pip install -e ".[cli,jax]"
+
 # Full installation including interactive notebooks (marimo, weas-widget, altair)
 pip install -e ".[cli,notebooks]"
 ```
@@ -71,6 +74,9 @@ md-exafs pipeline trajectory.xyz Cu --all-sites --all-frames --hdf5 --reuse-pote
 
 # Sub-sample trajectory frames (e.g. every 5th frame)
 md-exafs pipeline trajectory.xyz Cu --ase-kwargs '{"index": "::5"}'
+
+# In-memory JAX Rehr-Albers backend (requires `md-exafs[jax]`; unpolarized ipol=0)
+md-exafs pipeline trajectory.xyz Cu --all-sites --all-frames --backend jax --workers 8
 ```
 
 ### 2. Spectral and path analysis
@@ -220,11 +226,24 @@ See [`CITATION.cff`](CITATION.cff) for full citation metadata.
 
 This project is licensed under the BSD-3-Clause License. See [LICENSE](LICENSE) for details.
 
+The optional JAX Rehr–Albers backend (`md_exafs/phase_pad.py` and `md_exafs/rehr_albers.py`) ports PAD decoding and curved-wave `genfmt` routines from the open-source **FEFF8.5L** (`feff85exafs`, BSD-2-Clause) release; see [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for full third-party license notices and attributions.
+
+---
+
+## References
+
+If you use the JAX Rehr–Albers backend or FEFF8L workflows in `md-exafs`, please also cite the underlying EXAFS theory and FEFF8 literature:
+
+- Rehr, J. J. & Albers, R. C. (1990). *Scattering-matrix formulation of curved-wave multiple-scattering theory: Application to x-ray-absorption fine structure.* Physical Review B, 41(12), 8139–8149. https://doi.org/10.1103/PhysRevB.41.8139
+- Ankudinov, A. L., Ravel, B., Rehr, J. J., & Conradson, S. D. (1998). *Real-space multiple-scattering calculation and interpretation of x-ray-absorption near-edge structure.* Physical Review B, 58(12), 7565–7576. https://doi.org/10.1103/PhysRevB.58.7565
+- Rehr, J. J. & Albers, R. C. (2000). *Theoretical approaches to x-ray absorption fine structure.* Reviews of Modern Physics, 72(3), 621–654. https://doi.org/10.1103/RevModPhys.72.621
+
 ---
 
 ## Acknowledgments
 
 - Built on top of the excellent [Larch](https://xraypy.github.io/xraylarch/) project
-- FEFF calculations powered by the [FEFF Project](https://feff.phys.washington.edu/). Specifically, the Open Source version of FEFF8 (FEFF8L) is used by default.
+- FEFF calculations powered by the [FEFF Project](https://feff.phys.washington.edu/). Specifically, the Open Source version of FEFF8 (FEFF8.5L / `feff85exafs`, BSD-2-Clause) is used by default and serves as the reference for the JAX Rehr–Albers backend.
 - Structure handling via [ASE](https://wiki.fysik.dtu.dk/ase/) and [pymatgen](https://pymatgen.org/)
+- Optional JIT/GPU acceleration powered by [JAX](https://github.com/jax-ml/jax) (Apache-2.0)
 - Trajectory-based ensemble analysis inspired by EDACA, which pioneered the software methodology and served as an invaluable reference during pipeline validation.
