@@ -34,6 +34,9 @@ cli = [
     "rich<14.0.0,>=13.9.1",
     "matplotlib>=3.5",
 ]
+jax = [
+    "jax>=0.4.30",
+]
 notebooks = [
     "marimo>=0.16.4",
     "weas-widget>=0.1.26",
@@ -93,6 +96,7 @@ module-root = ""
 source-include = [
     "md_exafs/feff_configs/*.yaml",
     "md_exafs/styles/*.mplstyle",
+    "md_exafs/skills/**/*",
 ]
 
 
@@ -114,6 +118,7 @@ exclude = [
     "build",
     "dist",
     "scripts",
+    "md_exafs/skills",
     "examples",
     "__pypackages__",
 ]
@@ -149,6 +154,11 @@ convention = "google"
 'md_exafs/feff_input.py' = ['E501']
 'md_exafs/selection.py' = ['E501']
 'md_exafs/spectra.py' = ['E501']
+'md_exafs/phase_pad.py' = ['E501']
+'md_exafs/rehr_albers.py' = ['E501']
+'md_exafs/pathfinder.py' = ['E501']
+'md_exafs/jax_backend.py' = ['E501']
+'tests/test_rehr_albers_oracle.py' = ['E501']
 'larch_cli_wrapper/**/*.py' = ['D', 'F401', 'F403']
 'notebooks/*.py' = ['F841', 'B018', 'E501', 'BLE001', 'S110', 'D']
 
@@ -173,6 +183,8 @@ module = [
     "larixite.*",
     "ase.*",
     "pymatgen.*",
+    "jax",
+    "jax.*",
 ]
 ignore_missing_imports = true
 

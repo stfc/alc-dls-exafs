@@ -41,6 +41,9 @@ pip install -e .
 # With command-line interface (typer, rich, matplotlib)
 pip install -e ".[cli]"
 
+# With optional JAX in-memory Rehr-Albers backend (zero temp files, CPU/GPU)
+pip install -e ".[cli,jax]"
+
 # Full installation including interactive notebooks (marimo, weas-widget, altair)
 pip install -e ".[cli,notebooks]"
 ```
@@ -71,6 +74,9 @@ md-exafs pipeline trajectory.xyz Cu --all-sites --all-frames --hdf5 --reuse-pote
 
 # Sub-sample trajectory frames (e.g. every 5th frame)
 md-exafs pipeline trajectory.xyz Cu --ase-kwargs '{"index": "::5"}'
+
+# In-memory JAX Rehr-Albers backend (requires `md-exafs[jax]`; unpolarized ipol=0)
+md-exafs pipeline trajectory.xyz Cu --all-sites --all-frames --backend jax --workers 8
 ```
 
 ### 2. Spectral and path analysis
